@@ -138,6 +138,8 @@ class Backend
     public function onSettingsSaved($old_value, $new_value)
     {
         $this->settings = $new_value;
+        // Start over, so the new settings are picked up right away.
+        wp_clear_scheduled_hook('toplytics_cron_event');
         $this->setupScheduleEvent();
     }
 
@@ -195,6 +197,17 @@ class Backend
                 update_option('toplytics_db_updates_applied', array_merge($alreadyApplied, ['4.1.0']));
                 
                 $updates++;
+                break;
+            case '4.1.8':
+                if (in_array('4.1.8', $alreadyApplied)) break;
+
+                // Older versions could leave duplicate CRON events behind.
+                wp_clear_scheduled_hook('toplytics_cron_event');
+
+                update_option('toplytics_db_updates_applied', array_merge($alreadyApplied, ['4.1.8']));
+
+                $updates++;
+                break;
         }
 
         return $updates;
@@ -1605,8 +1618,12 @@ class Backend
     }
 
     /**
-     * This is where we setup our CRON event to run every hour
-     * to update the search results.
+     * Schedule the recurring CRON event which updates the search results.
+     *
+     * This runs on every front-end request, so it only touches the event when
+     * it is missing or its recurrence differs from the configured interval.
+     * Rescheduling it every time would move the next run to "now" and query
+     * Google Analytics far more often than configured.
      *
      * @since 4.0.0
      *
@@ -1614,14 +1631,13 @@ class Backend
      */
     public function setupScheduleEvent()
     {
-        // Clear any previously scheduled event
-        $timestamp = wp_next_scheduled('toplytics_cron_event');
-        if ($timestamp) {
-            wp_unschedule_event($timestamp, 'toplytics_cron_event');
+        $interval = $this->checkSetting('cron_exec_interval') ? $this->settings['cron_exec_interval'] : 'hourly';
+
+        if (wp_get_schedule('toplytics_cron_event') === $interval) {
+            return;
         }
 
-        // Schedule a new one
-        $interval = $this->checkSetting('cron_exec_interval') ? $this->settings['cron_exec_interval'] : 'hourly';
+        wp_clear_scheduled_hook('toplytics_cron_event');
 
         // Only schedule if it's a valid WordPress interval
         if (in_array($interval, array('hourly', 'twicedaily', 'daily'))) {
